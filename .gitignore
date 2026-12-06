@@ -1,0 +1,19 @@
+# Secrets
+.env
+
+# Local graph database (lives outside OneDrive by default; this catches overrides)
+*.db
+*.db-journal
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Working notes (task list, lessons, Claude notes); kept locally, not published
+tasks/
+CLAUDE.local.md
