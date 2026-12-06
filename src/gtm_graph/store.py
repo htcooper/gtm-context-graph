@@ -1,0 +1,300 @@
+"""SQLite storage for the graph: typed nodes, and facts that each carry provenance.
+
+A fact is one statement: subject, predicate, and either a value or another
+node. Facts are edges with their own source, date and confidence attached,
+which is why provenance lives on the fact and not on the node.
+"""
+
+import json
+import os
+import sqlite3
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Literal, cast
+
+from gtm_graph.ontology import NODE_TYPES, RELATIONS, SOURCE_KINDS, SourceKind
+
+FactStatus = Literal["active", "superseded"]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS nodes (
+    id    TEXT PRIMARY KEY,
+    type  TEXT NOT NULL,
+    name  TEXT NOT NULL,
+    props TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS facts (
+    id             TEXT PRIMARY KEY,
+    subject_id     TEXT NOT NULL REFERENCES nodes(id),
+    predicate      TEXT NOT NULL,
+    value          TEXT,
+    object_id      TEXT REFERENCES nodes(id),
+    source_url     TEXT NOT NULL,
+    source_title   TEXT NOT NULL,
+    source_kind    TEXT NOT NULL,
+    retrieved_at   TEXT NOT NULL,
+    extractor      TEXT NOT NULL,
+    confidence     REAL NOT NULL CHECK (confidence BETWEEN 0 AND 1),
+    status         TEXT NOT NULL DEFAULT 'active'
+                   CHECK (status IN ('active', 'superseded')),
+    status_reason  TEXT,
+    CHECK ((value IS NULL) <> (object_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS facts_subject ON facts(subject_id, predicate);
+CREATE TABLE IF NOT EXISTS outcomes (
+    id          TEXT PRIMARY KEY,
+    account_id  TEXT NOT NULL REFERENCES nodes(id),
+    play_id     TEXT NOT NULL REFERENCES nodes(id),
+    outcome     TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    note        TEXT
+);
+"""
+
+
+class GraphError(ValueError):
+    """A write that would break the graph's rules."""
+
+
+@dataclass(frozen=True)
+class Provenance:
+    """Where a fact came from and how much to trust it."""
+
+    source_url: str
+    source_title: str
+    source_kind: SourceKind
+    retrieved_at: str
+    extractor: str
+    confidence: float
+
+
+@dataclass(frozen=True)
+class Node:
+    id: str
+    type: str
+    name: str
+    props: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Fact:
+    id: str
+    subject_id: str
+    predicate: str
+    value: Any
+    object_id: str | None
+    provenance: Provenance
+    status: FactStatus
+    status_reason: str | None
+
+
+def node_id(node_type: str, key: str) -> str:
+    """Readable, stable ids like 'account:snowflake' so agents can quote them."""
+    slug = "-".join(key.lower().split())
+    return f"{node_type}:{slug}"
+
+
+def default_db_path() -> Path:
+    """Outside OneDrive by default; sync can lock or mark synced files read-only."""
+    override = os.environ.get("GTM_GRAPH_DB")
+    if override:
+        return Path(override)
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
+    return Path(base) / "gtm-graph" / "graph.db"
+
+
+def _check_provenance(p: Provenance) -> None:
+    if p.source_kind not in SOURCE_KINDS:
+        raise GraphError(f"unknown source kind: {p.source_kind!r}")
+    if p.source_kind in ("web_research", "vendor") and not p.source_url.startswith(
+        ("https://", "http://", "vendor://")
+    ):
+        raise GraphError(f"{p.source_kind} fact needs a source URL: {p.source_url!r}")
+    if not p.source_url or not p.source_title or not p.extractor:
+        raise GraphError("source_url, source_title and extractor are required")
+    try:
+        datetime.fromisoformat(p.retrieved_at)
+    except ValueError as exc:
+        raise GraphError(
+            f"retrieved_at is not an ISO date: {p.retrieved_at!r}"
+        ) from exc
+    if not 0.0 <= p.confidence <= 1.0:
+        raise GraphError(f"confidence must be between 0 and 1: {p.confidence}")
+
+
+class Store:
+    """The graph database. Every write is checked against the ontology."""
+
+    def __init__(self, path: Path | str) -> None:
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(path))
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        self.conn.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self.conn.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """All-or-nothing writes: a failed batch leaves the graph unchanged."""
+        with self.conn:
+            yield
+
+    # Nodes
+
+    def upsert_node(
+        self, node_type: str, key: str, name: str, props: dict[str, Any] | None = None
+    ) -> str:
+        if node_type not in NODE_TYPES:
+            raise GraphError(f"unknown node type: {node_type!r}")
+        nid = node_id(node_type, key)
+        self.conn.execute(
+            "INSERT INTO nodes (id, type, name, props) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET "
+            "name = excluded.name, props = excluded.props",
+            (nid, node_type, name, json.dumps(props or {}, sort_keys=True)),
+        )
+        return nid
+
+    def get_node(self, nid: str) -> Node | None:
+        row = self.conn.execute("SELECT * FROM nodes WHERE id = ?", (nid,)).fetchone()
+        if row is None:
+            return None
+        return Node(row["id"], row["type"], row["name"], json.loads(row["props"]))
+
+    def nodes_of_type(self, node_type: str) -> list[Node]:
+        rows = self.conn.execute(
+            "SELECT * FROM nodes WHERE type = ? ORDER BY id", (node_type,)
+        ).fetchall()
+        return [
+            Node(r["id"], r["type"], r["name"], json.loads(r["props"])) for r in rows
+        ]
+
+    # Facts
+
+    def add_fact(
+        self,
+        subject_id: str,
+        predicate: str,
+        provenance: Provenance,
+        *,
+        value: Any = None,
+        object_id: str | None = None,
+    ) -> str:
+        """Write one fact after checking it against the ontology and provenance."""
+        relation = RELATIONS.get(predicate)
+        if relation is None:
+            raise GraphError(f"unknown predicate: {predicate!r}")
+        subject = self.get_node(subject_id)
+        if subject is None:
+            raise GraphError(f"no such subject node: {subject_id!r}")
+        if subject.type != relation.subject_type:
+            raise GraphError(
+                f"{predicate!r} needs a {relation.subject_type} subject, "
+                f"got {subject.type}"
+            )
+        if relation.object_type is None:
+            if value is None or object_id is not None:
+                raise GraphError(f"{predicate!r} takes a value, not a node")
+        else:
+            obj = self.get_node(object_id) if object_id else None
+            if obj is None or obj.type != relation.object_type:
+                raise GraphError(
+                    f"{predicate!r} needs a {relation.object_type} object node"
+                )
+            if value is not None:
+                raise GraphError(f"{predicate!r} takes a node, not a value")
+        _check_provenance(provenance)
+
+        fid = uuid.uuid4().hex[:12]
+        self.conn.execute(
+            "INSERT INTO facts (id, subject_id, predicate, value, object_id, "
+            "source_url, source_title, source_kind, retrieved_at, extractor, "
+            "confidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                fid,
+                subject_id,
+                predicate,
+                None if value is None else json.dumps(value, sort_keys=True),
+                object_id,
+                provenance.source_url,
+                provenance.source_title,
+                provenance.source_kind,
+                provenance.retrieved_at,
+                provenance.extractor,
+                provenance.confidence,
+            ),
+        )
+        return fid
+
+    def get_fact(self, fid: str) -> Fact | None:
+        row = self.conn.execute("SELECT * FROM facts WHERE id = ?", (fid,)).fetchone()
+        return None if row is None else _row_to_fact(row)
+
+    def facts_for(
+        self,
+        subject_id: str,
+        predicate: str | None = None,
+        *,
+        include_superseded: bool = False,
+    ) -> list[Fact]:
+        sql = "SELECT * FROM facts WHERE subject_id = ?"
+        args: list[Any] = [subject_id]
+        if predicate is not None:
+            sql += " AND predicate = ?"
+            args.append(predicate)
+        if not include_superseded:
+            sql += " AND status = 'active'"
+        sql += " ORDER BY predicate, retrieved_at DESC, id"
+        return [_row_to_fact(r) for r in self.conn.execute(sql, args).fetchall()]
+
+    def facts_by_kind(self, source_kind: SourceKind) -> list[Fact]:
+        rows = self.conn.execute(
+            "SELECT * FROM facts WHERE source_kind = ? ORDER BY id", (source_kind,)
+        ).fetchall()
+        return [_row_to_fact(r) for r in rows]
+
+    def supersede(self, fid: str, reason: str) -> None:
+        """Keep the losing fact for audit, marked with why it lost."""
+        cur = self.conn.execute(
+            "UPDATE facts SET status = 'superseded', status_reason = ? WHERE id = ?",
+            (reason, fid),
+        )
+        if cur.rowcount != 1:
+            raise GraphError(f"no such fact: {fid!r}")
+
+    def delete_facts_by_kind(self, source_kind: SourceKind) -> int:
+        cur = self.conn.execute(
+            "DELETE FROM facts WHERE source_kind = ?", (source_kind,)
+        )
+        return cur.rowcount
+
+
+def _row_to_fact(row: sqlite3.Row) -> Fact:
+    return Fact(
+        id=row["id"],
+        subject_id=row["subject_id"],
+        predicate=row["predicate"],
+        value=None if row["value"] is None else json.loads(row["value"]),
+        object_id=row["object_id"],
+        provenance=Provenance(
+            source_url=row["source_url"],
+            source_title=row["source_title"],
+            source_kind=cast(SourceKind, row["source_kind"]),
+            retrieved_at=row["retrieved_at"],
+            extractor=row["extractor"],
+            confidence=row["confidence"],
+        ),
+        status=cast(FactStatus, row["status"]),
+        status_reason=row["status_reason"],
+    )
+
+
+def today_iso() -> str:
+    return date.today().isoformat()

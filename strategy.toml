@@ -1,0 +1,70 @@
+# Strategic layer for a FICTIONAL seller. Sales and marketing leaders would own
+# this content; the graph owns the format and the rules it must follow.
+#
+# ICPs describe who fits (stable traits). Plays describe when to act (dated
+# signals). An account can fit an ICP for years before a play triggers.
+
+[seller]
+name = "Lumenfold"
+description = "Fictional data-observability platform that alerts data teams when pipelines break or data goes stale."
+
+[[objectives]]
+id = "new_pipeline"
+name = "Create new qualified pipeline"
+metric = "Qualified opportunities created per quarter"
+
+[[objectives]]
+id = "faster_cycles"
+name = "Shorten sales cycles"
+metric = "Days from first meeting to close"
+
+[[icps]]
+id = "modern_stack_midmarket"
+name = "Mid-market on a modern data stack"
+employees_min = 200
+employees_max = 5000
+industries = ["software", "internet", "fintech", "ecommerce"]
+tech_any = ["snowflake", "databricks", "bigquery", "dbt"]
+
+[[icps]]
+id = "regulated_enterprise"
+name = "Regulated enterprise"
+employees_min = 5000
+industries = ["fintech", "banking", "insurance", "healthcare"]
+tech_any = ["snowflake", "databricks", "bigquery", "redshift"]
+constraints = ["Expect a security review before any pilot"]
+
+[[plays]]
+id = "new_data_leader"
+name = "New data leader"
+objective = "new_pipeline"
+icps = ["modern_stack_midmarket", "regulated_enterprise"]
+trigger = { kind = "leadership_change", function = "data", within_days = 120 }
+action = "Send the new data leader a 90-day data reliability plan"
+constraints = ["Wait until they have been in the role 30 days"]
+
+[[plays]]
+id = "hiring_surge"
+name = "Data team hiring surge"
+objective = "new_pipeline"
+icps = ["modern_stack_midmarket"]
+trigger = { kind = "hiring", function = "data_engineering", within_days = 60, min_count = 3 }
+action = "Offer a pipeline health check sized to the growing team"
+
+[[plays]]
+id = "post_funding"
+name = "Post-funding scale-up"
+objective = "new_pipeline"
+icps = ["modern_stack_midmarket"]
+trigger = { kind = "funding", within_days = 180 }
+action = "Executive intro on keeping data reliable while the company scales"
+constraints = ["Lead with growth, not cost savings"]
+
+[[plays]]
+id = "data_incident"
+name = "Public data incident"
+objective = "faster_cycles"
+icps = ["modern_stack_midmarket", "regulated_enterprise"]
+trigger = { kind = "incident", within_days = 30 }
+action = "Share an incident-review template and offer a reliability assessment"
+constraints = ["Never mention the incident in the first message"]
