@@ -125,3 +125,16 @@ def test_confidence_gap_of_point_two_counts_despite_float_error(
     assert dedupe_repeats(store, acct) == [weak]
     kept = store.get_fact(strong)
     assert kept is not None and kept.status == "active"
+
+
+def test_schema_requires_an_integer_headcount() -> None:
+    count = EXTRACT_SCHEMA["properties"]["employee_count"]["items"]
+    assert count["properties"]["value"] == {"type": "integer"}
+
+
+def test_integer_headcount_is_written(store: Store) -> None:
+    item = {"value": 2900, "source": 0, "confidence": 0.5, "published_on": ""}
+    data = {"industry": [], "employee_count": [item], "tech": [], "signals": []}
+    write_extracted(store, FINDINGS, data, "f", today=TODAY)
+    [fact] = store.facts_for("account:acme", "employee_count")
+    assert fact.value == 2900

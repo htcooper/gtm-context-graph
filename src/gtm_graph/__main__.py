@@ -5,6 +5,7 @@ ingest COMPANY [...]   research companies and write their facts
 vendor CSV NAME        load a vendor enrichment file
 show COMPANY           print an account's facts, including superseded ones
 replay                 re-extract each company's latest saved run (no web search)
+rearbitrate            re-apply the current conflict rule to all stored history
 """
 
 import argparse
@@ -33,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     show = sub.add_parser("show")
     show.add_argument("company")
     sub.add_parser("replay")
+    sub.add_parser("rearbitrate")
     args = parser.parse_args(argv)
 
     db = args.db or default_db_path()
@@ -43,6 +45,13 @@ def main(argv: list[str] | None = None) -> int:
             path = REPO_ROOT / "strategy.toml"
             sync_strategy(store, load_strategy(path), "strategy.toml")
             print("strategy loaded")
+        elif args.cmd == "rearbitrate":
+            from gtm_graph.arbitration import rearbitrate
+
+            with store.transaction():
+                for node in store.nodes_of_type("account"):
+                    back, out = rearbitrate(store, node.id)
+                    print(f"{node.id}: {back} reconsidered, {len(out)} superseded")
         elif args.cmd == "replay":
             from gtm_graph.ingest import latest_runs, replay_run
             from gtm_graph.research import AnthropicResearcher

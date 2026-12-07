@@ -1,0 +1,8 @@
+company,field,value,as_of,confidence
+Faire,employee_count,1289,2026-10-31,0.7
+Mercury,employee_count,1833,2026-11-15,0.6
+Airtable,employee_count,700,2026-11-15,0.6
+SoFi,employee_count,6597,2026-06-30,0.6
+SoFi,industry,fintech,2026-11-15,0.7
+Ramp,industry,fintech,2026-11-15,0.7
+Plaid,employee_count,"1,600-1,700",2026-11-15,0.6

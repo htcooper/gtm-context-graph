@@ -59,6 +59,8 @@ industry is one word from the allowed list. Map specifics to it: payments,
 spend management and financial infrastructure are "fintech"; online and
 wholesale marketplaces are "ecommerce"; productivity and SaaS tools are
 "software"; health insurers are "insurance". Use "other" if nothing fits.
+employee_count value is one whole number (2.9K is 2900). If a source gives
+only a range such as 1,001-5,000, leave that source out.
 function says which team the event is about:
 - data: data leadership (CDO, head of data), data platforms, data quality
 - data_engineering: data or analytics engineering roles and teams
@@ -91,11 +93,18 @@ _INDUSTRY_FIELD = {
     },
 }
 
+# Headcount is an integer in the schema, so "about 2.9K" or "918 as of 2026-08"
+# can't come back as text for ingest to guess at.
+_COUNT_FIELD = {
+    **_FIELD,
+    "properties": {**_FIELD["properties"], "value": {"type": "integer"}},
+}
+
 EXTRACT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "industry": {"type": "array", "items": _INDUSTRY_FIELD},
-        "employee_count": {"type": "array", "items": _FIELD},
+        "employee_count": {"type": "array", "items": _COUNT_FIELD},
         "tech": {"type": "array", "items": _FIELD},
         "signals": {
             "type": "array",
