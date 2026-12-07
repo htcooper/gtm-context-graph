@@ -6,6 +6,10 @@ vendor CSV NAME        load a vendor enrichment file
 show COMPANY           print an account's facts, including superseded ones
 replay                 re-extract each company's latest saved run (no web search)
 rearbitrate            re-apply the current conflict rule to all stored history
+fit COMPANY            ICP fit, criterion by criterion, with fact ids
+next COMPANY           next-best action: triggered plays, near misses, review flags
+outcome COMPANY PLAY success|failure [--icp ICP] [--note TEXT]
+                       record what happened when a play was run
 """
 
 import argparse
@@ -14,7 +18,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from gtm_graph.store import Store, default_db_path, node_id
+from gtm_graph.store import GraphError, Store, default_db_path, node_id
 from gtm_graph.strategy import load_strategy, sync_strategy
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +39,14 @@ def main(argv: list[str] | None = None) -> int:
     show.add_argument("company")
     sub.add_parser("replay")
     sub.add_parser("rearbitrate")
+    sub.add_parser("fit").add_argument("company")
+    sub.add_parser("next").add_argument("company")
+    rec = sub.add_parser("outcome")
+    rec.add_argument("company")
+    rec.add_argument("play")
+    rec.add_argument("result", choices=["success", "failure"])
+    rec.add_argument("--icp", default=None)
+    rec.add_argument("--note", default=None)
     args = parser.parse_args(argv)
 
     db = args.db or default_db_path()
@@ -107,6 +119,51 @@ def main(argv: list[str] | None = None) -> int:
             )
             for d in v.dropped:
                 print(f"  dropped {d}")
+        elif args.cmd == "fit":
+            from gtm_graph.reasoning import match_icps
+
+            result = match_icps(store, node_id("account", args.company))
+            for icp_fit in result.icps:
+                print(f"{icp_fit.icp_id}: {icp_fit.status}")
+                for c in icp_fit.criteria:
+                    print(f"  {c.status:8} {c.name}: {c.detail}  {list(c.fact_ids)}")
+            for line in result.needs_review:
+                print(f"REVIEW {line}")
+        elif args.cmd == "next":
+            from gtm_graph.reasoning import next_best_action
+
+            nba = next_best_action(store, node_id("account", args.company))
+            for item in nba.recommendations:
+                print(f"{item.play_id} (weight {item.weight}): {item.action}")
+                print(f"  because {item.evidence}  {list(item.fact_ids)}")
+                for o in item.options:
+                    extra = f"; {'; '.join(o.constraints)}" if o.constraints else ""
+                    print(
+                        f"  as {o.icp_id}: {o.fit}, {o.successes}/{o.attempts} "
+                        f"successes{', CONTESTED' if o.contested else ''}{extra}"
+                    )
+                for constraint in item.constraints:
+                    print(f"  constraint: {constraint}")
+                for ask in item.confirm_first:
+                    print(f"  confirm first: {ask}")
+            for m in nba.near_misses:
+                print(f"near miss {m.play_id}: {m.gap}")
+            for line in nba.needs_review:
+                print(f"REVIEW {line}")
+            if nba.note:
+                print(nba.note)
+        elif args.cmd == "outcome":
+            from gtm_graph.reasoning import record_outcome
+
+            oid = record_outcome(
+                store,
+                node_id("account", args.company),
+                node_id("play", args.play),
+                args.result,
+                icp_id=node_id("icp", args.icp) if args.icp else None,
+                note=args.note,
+            )
+            print(f"recorded outcome {oid}")
         elif args.cmd == "show":
             acct = node_id("account", args.company)
             for f in store.facts_for(acct, include_superseded=True):
@@ -119,6 +176,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if f.status_reason:
                     print(f"      superseded: {f.status_reason}")
+    except GraphError as exc:
+        # A refused write or an unknown id: say why, without a traceback.
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     finally:
         store.close()
     return 0

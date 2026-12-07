@@ -74,6 +74,10 @@ RELATIONS: Final[dict[str, Relation]] = {
     # Strategy layer: how plays, ICPs and objectives connect.
     "serves_objective": Relation("play", "objective", "The goal a play advances."),
     "applies_to_icp": Relation("play", "icp", "An ICP the play is meant for."),
-    # Derived: written by the reasoning step, not by research.
-    "matches_icp": Relation("account", "icp", "The account fits this ICP."),
 }
+
+# ICP fit is not a stored relation: reasoning.py computes it when asked, because
+# a stored fit would go stale the moment a new headcount or strategy edit landed.
+
+# What happened when a play was run. Recorded per account, play and ICP.
+OUTCOMES: Final[tuple[str, ...]] = ("success", "failure")

@@ -16,7 +16,13 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from gtm_graph.ontology import NODE_TYPES, RELATIONS, SOURCE_KINDS, SourceKind
+from gtm_graph.ontology import (
+    NODE_TYPES,
+    OUTCOMES,
+    RELATIONS,
+    SOURCE_KINDS,
+    SourceKind,
+)
 
 FactStatus = Literal["active", "superseded"]
 
@@ -50,6 +56,7 @@ CREATE TABLE IF NOT EXISTS outcomes (
     id          TEXT PRIMARY KEY,
     account_id  TEXT NOT NULL REFERENCES nodes(id),
     play_id     TEXT NOT NULL REFERENCES nodes(id),
+    icp_id      TEXT REFERENCES nodes(id),
     outcome     TEXT NOT NULL,
     recorded_at TEXT NOT NULL,
     note        TEXT
@@ -170,6 +177,12 @@ class Store:
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(facts)")}
         if "published_on" not in cols:
             self.conn.execute("ALTER TABLE facts ADD COLUMN published_on TEXT")
+            self.conn.commit()
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(outcomes)")}
+        if "icp_id" not in cols:
+            self.conn.execute(
+                "ALTER TABLE outcomes ADD COLUMN icp_id TEXT REFERENCES nodes(id)"
+            )
             self.conn.commit()
 
     def close(self) -> None:
@@ -328,6 +341,42 @@ class Store:
         )
         if cur.rowcount != 1:
             raise GraphError(f"no such fact: {fid!r}")
+
+    # Outcomes
+
+    def add_outcome(
+        self,
+        account_id: str,
+        play_id: str,
+        icp_id: str,
+        outcome: str,
+        recorded_at: str,
+        note: str | None = None,
+    ) -> str:
+        """One attempt of a play on an account, under the ICP it was run as."""
+        for nid, kind in ((account_id, "account"), (play_id, "play"), (icp_id, "icp")):
+            node = self.get_node(nid)
+            if node is None or node.type != kind:
+                raise GraphError(f"{nid!r} is not a {kind} node")
+        if outcome not in OUTCOMES:
+            raise GraphError(f"outcome must be one of {', '.join(OUTCOMES)}")
+        oid = uuid.uuid4().hex[:12]
+        self.conn.execute(
+            "INSERT INTO outcomes (id, account_id, play_id, icp_id, outcome, "
+            "recorded_at, note) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (oid, account_id, play_id, icp_id, outcome, recorded_at, note),
+        )
+        return oid
+
+    def outcome_counts(self) -> dict[tuple[str, str], tuple[int, int]]:
+        """(icp_id, play_id) -> (successes, attempts). Rows without an ICP
+        (recorded before ICPs were tracked) can't be attributed and are skipped."""
+        rows = self.conn.execute(
+            "SELECT icp_id, play_id, SUM(outcome = 'success') AS wins, "
+            "COUNT(*) AS n FROM outcomes WHERE icp_id IS NOT NULL "
+            "GROUP BY icp_id, play_id"
+        ).fetchall()
+        return {(r["icp_id"], r["play_id"]): (r["wins"], r["n"]) for r in rows}
 
     def delete_facts_by_kind(self, source_kind: SourceKind) -> int:
         cur = self.conn.execute(
