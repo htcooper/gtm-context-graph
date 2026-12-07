@@ -65,6 +65,6 @@ id = "data_incident"
 name = "Public data incident"
 objective = "faster_cycles"
 icps = ["modern_stack_midmarket", "regulated_enterprise"]
-trigger = { kind = "incident", within_days = 30 }
+trigger = { kind = "incident", function = "data", within_days = 30 }
 action = "Share an incident-review template and offer a reliability assessment"
 constraints = ["Never mention the incident in the first message"]

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from gtm_graph.arbitration import arbitrate_account, dedupe_repeats
-from gtm_graph.ontology import SIGNAL_KINDS
+from gtm_graph.ontology import FUNCTIONS, SIGNAL_KINDS
 from gtm_graph.research import Findings, Researcher, ResearchError, sanitize_company
 from gtm_graph.store import Provenance, Store, default_runs_dir, node_id
 
@@ -152,7 +152,7 @@ def write_extracted(
                 continue
             signal = {
                 "kind": item["kind"],
-                "function": item.get("function") or None,
+                "function": _function(item.get("function")),
                 "observed_on": item["observed_on"],
                 "summary": item.get("summary", ""),
                 "count": int(item.get("count") or 0),
@@ -188,9 +188,17 @@ def _published_on(raw: Any, today: date) -> str | None:
     return None if published > today else published.isoformat()
 
 
+def _function(raw: Any) -> str | None:
+    """'none' or empty means company-wide; anything else must be in FUNCTIONS."""
+    return None if raw in (None, "", "none") else str(raw)
+
+
 def _signal_problem(item: dict[str, Any], today: date) -> str | None:
     if item.get("kind") not in SIGNAL_KINDS:
         return "unknown kind"
+    fn = _function(item.get("function"))
+    if fn is not None and fn not in FUNCTIONS:
+        return f"function {fn!r} is not in the shared vocabulary"
     try:
         observed = date.fromisoformat(str(item.get("observed_on")))
     except ValueError:

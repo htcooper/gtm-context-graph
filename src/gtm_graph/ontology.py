@@ -23,6 +23,24 @@ SIGNAL_KINDS: Final[frozenset[str]] = frozenset(
 )
 
 
+# The business function a signal is about. Shared by the extraction schema
+# (what research may write) and the strategy validator (what plays may match),
+# so producer and consumer can't drift apart. "engineering_technology" from one
+# run and "data_engineering" in a play would otherwise never match.
+FUNCTIONS: Final[tuple[str, ...]] = (
+    "data",
+    "data_engineering",
+    "analytics",
+    "engineering",
+    "product",
+    "sales",
+    "marketing",
+    "finance",
+    "executive",
+    "other",
+)
+
+
 @dataclass(frozen=True)
 class Relation:
     """One allowed relation. `object_type` None means the object is a value."""

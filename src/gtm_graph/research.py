@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from gtm_graph.ontology import FUNCTIONS
+
 RESEARCH_MODEL = "claude-sonnet-5-5"
 EXTRACT_MODEL = "claude-haiku-5-5"
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -49,6 +51,17 @@ Confidence: 0.9 for a direct statement on the company's own site or a filing,
 Dates are YYYY-MM-DD; use the first of the month if only the month is known.
 published_on is the cited page's own publication date, only if the notes give
 it; otherwise an empty string. Never guess it from the event date.
+Signals are completed or officially announced events only. Leave out talks,
+rumors, plans and "reportedly considering" items.
+function says which team the event is about:
+- data: data leadership (CDO, head of data), data platforms, data quality
+- data_engineering: data or analytics engineering roles and teams
+- analytics: BI, analysts, data science
+- engineering: general software engineering or the CTO
+- use "none" for company-wide events such as funding rounds.
+An incident is "data" only if it involves data quality, pipelines, reporting
+errors or a data breach. A product or app outage is "engineering".
+A hiring signal's count is the number of open roles in that function only.
 Lowercase industry and tool names (e.g. "fintech", "snowflake").
 {INJECTION_GUARD}"""
 
@@ -85,10 +98,7 @@ EXTRACT_SCHEMA: dict[str, Any] = {
                             "product_launch",
                         ],
                     },
-                    "function": {
-                        "type": "string",
-                        "description": "e.g. data, data_engineering; empty if none",
-                    },
+                    "function": {"type": "string", "enum": [*FUNCTIONS, "none"]},
                     "observed_on": {"type": "string"},
                     "summary": {"type": "string"},
                     "count": {

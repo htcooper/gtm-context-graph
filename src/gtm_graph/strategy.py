@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from gtm_graph.ontology import SIGNAL_KINDS
+from gtm_graph.ontology import FUNCTIONS, SIGNAL_KINDS
 from gtm_graph.store import Provenance, Store, node_id
 
 
@@ -125,6 +125,11 @@ def _validate(s: Strategy) -> None:
             raise StrategyError(f"play {p.id}: unknown icps {sorted(unknown)}")
         if p.trigger.kind not in SIGNAL_KINDS:
             raise StrategyError(f"play {p.id}: unknown signal kind {p.trigger.kind!r}")
+        if p.trigger.function is not None and p.trigger.function not in FUNCTIONS:
+            raise StrategyError(
+                f"play {p.id}: unknown function {p.trigger.function!r}; "
+                f"use one of {', '.join(FUNCTIONS)}"
+            )
         if p.trigger.within_days <= 0 or p.trigger.min_count <= 0:
             raise StrategyError(f"play {p.id}: within_days and min_count must be > 0")
     for i in s.icps:

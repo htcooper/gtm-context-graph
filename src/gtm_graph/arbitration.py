@@ -1,8 +1,9 @@
 """Pick one value when sources disagree, and record why the others lost.
 
 Applies to single-valued predicates (an account has one industry, one headcount).
-Multi-valued ones (uses_tech, signal) accumulate; only exact repeats of the
-same tool or event are collapsed, using the same rule to pick the copy kept.
+Multi-valued ones (uses_tech, signal) accumulate; only repeats of the same tool,
+or reports of the same event, are collapsed, using the same rule to pick the
+copy kept.
 
 The rule, in order:
 1. A clearly more confident fact wins (confidence gap of 0.2 or more).
@@ -10,6 +11,8 @@ The rule, in order:
    (published_on), else by when we read it.
 3. Same day: web research beats the vendor file, because it cites a specific page.
 """
+
+from datetime import date
 
 from gtm_graph.store import Fact, Store
 
@@ -25,7 +28,8 @@ def _day(f: Fact) -> str:
 def pick_winner(a: Fact, b: Fact) -> tuple[Fact, Fact, str]:
     """Return (winner, loser, rule applied)."""
     pa, pb = a.provenance, b.provenance
-    if abs(pa.confidence - pb.confidence) >= CONFIDENCE_GAP:
+    # round() so 0.9 vs 0.7 counts as a 0.2 gap despite float error (0.1999...).
+    if round(abs(pa.confidence - pb.confidence), 6) >= CONFIDENCE_GAP:
         win, lose = (a, b) if pa.confidence > pb.confidence else (b, a)
         return win, lose, "higher confidence"
     if _day(a) != _day(b):
@@ -64,29 +68,49 @@ def arbitrate_account(store: Store, account_id: str) -> list[str]:
     return losers
 
 
-def _repeat_key(f: Fact) -> str:
-    """Two facts say the same thing if their keys match.
+EVENT_WINDOW_DAYS = 14
 
-    A tool is the same tool by name. A signal is the same event by kind,
-    function and date; summaries are reworded run to run, so they don't count.
+
+def _event_clusters(signals: list[Fact]) -> list[list[Fact]]:
+    """Group reports of the same event: same kind and function, dated within
+    EVENT_WINDOW_DAYS of the first report. Outlets date one event differently
+    (Bloomberg's scoop vs the press release a week later), and summaries are
+    reworded run to run, so neither exact dates nor text can be the key.
     """
-    if f.predicate == "signal":
-        v = f.value
-        return f"signal|{v['kind']}|{v.get('function')}|{v['observed_on']}"
-    return f"{f.predicate}|{f.value}"
+    by_type: dict[tuple[str, str | None], list[Fact]] = {}
+    for f in signals:
+        by_type.setdefault((f.value["kind"], f.value.get("function")), []).append(f)
+    clusters: list[list[Fact]] = []
+    for group in by_type.values():
+        group.sort(key=lambda f: f.value["observed_on"])
+        current: list[Fact] = []
+        for f in group:
+            day = date.fromisoformat(f.value["observed_on"])
+            start = (
+                date.fromisoformat(current[0].value["observed_on"]) if current else day
+            )
+            if current and (day - start).days > EVENT_WINDOW_DAYS:
+                clusters.append(current)
+                current = []
+            current.append(f)
+        clusters.append(current)
+    return clusters
 
 
 def dedupe_repeats(store: Store, account_id: str) -> list[str]:
-    """Keep one copy of each repeated tool or signal, chosen by the same rule."""
+    """Keep one copy of each repeated tool or event, chosen by the same rule."""
+    groups: list[list[Fact]] = []
+    tools: dict[str, list[Fact]] = {}
+    for f in store.facts_for(account_id, "uses_tech"):
+        tools.setdefault(str(f.value), []).append(f)
+    groups.extend(tools.values())
+    groups.extend(_event_clusters(store.facts_for(account_id, "signal")))
+
     losers: list[str] = []
-    for predicate in ("uses_tech", "signal"):
-        groups: dict[str, list[Fact]] = {}
-        for f in store.facts_for(account_id, predicate):
-            groups.setdefault(_repeat_key(f), []).append(f)
-        for copies in groups.values():
-            keep = copies[0]
-            for other in copies[1:]:
-                keep, drop, rule = pick_winner(keep, other)
-                store.supersede(drop.id, f"repeats {keep.id} ({rule})")
-                losers.append(drop.id)
+    for copies in groups:
+        keep = copies[0]
+        for other in copies[1:]:
+            keep, drop, rule = pick_winner(keep, other)
+            store.supersede(drop.id, f"repeats {keep.id} ({rule})")
+            losers.append(drop.id)
     return losers
