@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS facts (
     source_title   TEXT NOT NULL,
     source_kind    TEXT NOT NULL,
     retrieved_at   TEXT NOT NULL,
+    published_on   TEXT,
     extractor      TEXT NOT NULL,
     confidence     REAL NOT NULL CHECK (confidence BETWEEN 0 AND 1),
     status         TEXT NOT NULL DEFAULT 'active'
@@ -62,7 +63,11 @@ class GraphError(ValueError):
 
 @dataclass(frozen=True)
 class Provenance:
-    """Where a fact came from and how much to trust it."""
+    """Where a fact came from and how much to trust it.
+
+    retrieved_at is when we read the source; published_on is when the source
+    itself is dated, if known. A 2021 case study read today is still 2021 news.
+    """
 
     source_url: str
     source_title: str
@@ -70,6 +75,16 @@ class Provenance:
     retrieved_at: str
     extractor: str
     confidence: float
+    published_on: str | None = None
+
+    @property
+    def as_of(self) -> str:
+        """The best date for 'how fresh is this': published if known, else read.
+
+        An unknown publication date falls back to the retrieval date, which
+        overstates freshness; callers that care can check published_on.
+        """
+        return self.published_on or self.retrieved_at[:10]
 
 
 @dataclass(frozen=True)
@@ -107,6 +122,11 @@ def default_db_path() -> Path:
     return Path(base) / "gtm-graph" / "graph.db"
 
 
+def default_runs_dir() -> Path:
+    """Raw research runs, saved next to the graph database for diagnosis."""
+    return default_db_path().parent / "runs"
+
+
 def _check_provenance(p: Provenance) -> None:
     if p.source_kind not in SOURCE_KINDS:
         raise GraphError(f"unknown source kind: {p.source_kind!r}")
@@ -124,6 +144,13 @@ def _check_provenance(p: Provenance) -> None:
         ) from exc
     if not 0.0 <= p.confidence <= 1.0:
         raise GraphError(f"confidence must be between 0 and 1: {p.confidence}")
+    if p.published_on is not None:
+        try:
+            date.fromisoformat(p.published_on)
+        except ValueError as exc:
+            raise GraphError(
+                f"published_on is not an ISO date: {p.published_on!r}"
+            ) from exc
 
 
 class Store:
@@ -136,6 +163,14 @@ class Store:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after a database was first created."""
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(facts)")}
+        if "published_on" not in cols:
+            self.conn.execute("ALTER TABLE facts ADD COLUMN published_on TEXT")
+            self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
@@ -215,8 +250,8 @@ class Store:
         fid = uuid.uuid4().hex[:12]
         self.conn.execute(
             "INSERT INTO facts (id, subject_id, predicate, value, object_id, "
-            "source_url, source_title, source_kind, retrieved_at, extractor, "
-            "confidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "source_url, source_title, source_kind, retrieved_at, published_on, "
+            "extractor, confidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 fid,
                 subject_id,
@@ -227,6 +262,7 @@ class Store:
                 provenance.source_title,
                 provenance.source_kind,
                 provenance.retrieved_at,
+                provenance.published_on,
                 provenance.extractor,
                 provenance.confidence,
             ),
@@ -269,6 +305,15 @@ class Store:
         if cur.rowcount != 1:
             raise GraphError(f"no such fact: {fid!r}")
 
+    def reactivate(self, fid: str) -> None:
+        """Undo a supersede, e.g. after a bad merge policy. Clears the reason."""
+        cur = self.conn.execute(
+            "UPDATE facts SET status = 'active', status_reason = NULL WHERE id = ?",
+            (fid,),
+        )
+        if cur.rowcount != 1:
+            raise GraphError(f"no such fact: {fid!r}")
+
     def delete_facts_by_kind(self, source_kind: SourceKind) -> int:
         cur = self.conn.execute(
             "DELETE FROM facts WHERE source_kind = ?", (source_kind,)
@@ -290,6 +335,7 @@ def _row_to_fact(row: sqlite3.Row) -> Fact:
             retrieved_at=row["retrieved_at"],
             extractor=row["extractor"],
             confidence=row["confidence"],
+            published_on=row["published_on"],
         ),
         status=cast(FactStatus, row["status"]),
         status_reason=row["status_reason"],

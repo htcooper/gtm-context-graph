@@ -8,6 +8,12 @@ from gtm_graph.store import Provenance, Store
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+@pytest.fixture(autouse=True)
+def _isolated_data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keep the real graph and saved runs out of every test."""
+    monkeypatch.setenv("GTM_GRAPH_DB", str(tmp_path / "graph.db"))
+
+
 @pytest.fixture
 def store() -> Iterator[Store]:
     s = Store(":memory:")
