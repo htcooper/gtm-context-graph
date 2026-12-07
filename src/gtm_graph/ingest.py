@@ -10,8 +10,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from gtm_graph.arbitration import arbitrate_account, dedupe_repeats
-from gtm_graph.ontology import FUNCTIONS, INDUSTRIES, SIGNAL_KINDS
+from gtm_graph.arbitration import settle_account
 from gtm_graph.research import (
     Findings,
     Researcher,
@@ -19,7 +18,17 @@ from gtm_graph.research import (
     Source,
     sanitize_company,
 )
-from gtm_graph.store import Provenance, Store, default_runs_dir, node_id
+from gtm_graph.store import Provenance, Store, default_runs_dir
+from gtm_graph.trust import cap_confidence
+from gtm_graph.validate import (
+    check_confidence,
+    check_date,
+    check_headcount,
+    check_industry,
+    check_signal,
+    check_tech,
+    utc_today,
+)
 
 EXTRACTED_KEYS = ("industry", "employee_count", "tech", "signals")
 
@@ -74,8 +83,9 @@ def save_run(
 ) -> Path:
     runs_dir.mkdir(parents=True, exist_ok=True)
     now = datetime.now(UTC)
-    slug = node_id("account", findings.company).split(":", 1)[1]
-    path = runs_dir / f"{slug}-{now.strftime('%Y%m%dT%H%M%S')}.json"
+    path = (
+        runs_dir / f"{file_slug(findings.company)}-{now.strftime('%Y%m%dT%H%M%S')}.json"
+    )
     record = {
         "company": findings.company,
         "researched_at": researched_at or now.isoformat(timespec="seconds"),
@@ -87,6 +97,13 @@ def save_run(
     }
     path.write_text(json.dumps(record, indent=2), encoding="utf-8")
     return path
+
+
+def file_slug(company: str) -> str:
+    """Letters, digits and hyphens only. 'Acme: Labs' as a Windows file name
+    writes to a hidden alternate data stream; 'Foo/Bar' becomes a folder. The
+    run would be lost after the API calls were already paid for."""
+    return re.sub(r"[^a-z0-9]+", "-", company.lower()).strip("-") or "company"
 
 
 def latest_runs(runs_dir: Path) -> dict[str, Path]:
@@ -117,7 +134,12 @@ def replay_run(
         sources=tuple(Source(**s) for s in record["sources"]),
         search_errors=tuple(record.get("search_errors", [])),
     )
-    researched_at = record.get("researched_at") or _stamp_to_iso(record["run_at"])
+    if record.get("researched_at"):
+        researched_at = record["researched_at"]
+    elif record.get("run_at"):
+        researched_at = _stamp_to_iso(record["run_at"])
+    else:
+        raise ValueError(f"{path.name}: no research timestamp; can't date its facts")
     extracted = researcher.extract(findings)
     save_run(
         runs_dir or default_runs_dir(),
@@ -153,7 +175,7 @@ def write_extracted(
 ) -> IngestReport:
     """retrieved_at defaults to now; a replay passes the original research time,
     because that's when the pages were read, not when they were re-extracted."""
-    today = today or date.today()
+    today = today or utc_today()
     retrieved_at = retrieved_at or datetime.now(UTC).isoformat(timespec="seconds")
 
     with store.transaction():
@@ -166,115 +188,60 @@ def write_extracted(
 
         def provenance(item: dict[str, Any], what: str) -> Provenance | None:
             idx = item.get("source")
-            if not isinstance(idx, int) or not 0 <= idx < len(findings.sources):
+            if (
+                isinstance(idx, bool)
+                or not isinstance(idx, int)
+                or not 0 <= idx < len(findings.sources)
+            ):
                 report.dropped.append(f"{what}: cites source {idx!r}, not in the list")
                 return None
-            conf = item.get("confidence")
-            if not isinstance(conf, int | float) or not 0 <= conf <= 1:
-                report.dropped.append(f"{what}: confidence {conf!r} out of range")
+            conf, problem = check_confidence(item.get("confidence"))
+            if problem:
+                report.dropped.append(f"{what}: {problem}")
                 return None
             src = findings.sources[idx]
-            published = _published_on(item.get("published_on"), today)
-            if item.get("published_on") and published is None:
-                report.notes.append(
-                    f"{what}: ignored publication date {item['published_on']!r}"
-                )
+            raw_pub = item.get("published_on")
+            published, pub_problem = (
+                check_date(raw_pub, today) if raw_pub else (None, None)
+            )
+            if pub_problem:  # a bad date costs the date, not the fact
+                report.notes.append(f"{what}: ignored publication date ({pub_problem})")
             return Provenance(
                 source_url=src.url,
                 source_title=src.title,
                 source_kind="web_research",
                 retrieved_at=retrieved_at,
                 extractor=extractor,
-                confidence=float(conf),
+                confidence=cap_confidence(conf, src.url, findings.company),
                 published_on=published,
             )
 
-        for item in extracted.get("industry", []):
-            p = provenance(item, "industry")
-            value = str(item.get("value", "")).strip().lower()
-            if p and value not in INDUSTRIES:
-                report.dropped.append(f"industry {value!r}: not in the vocabulary")
-            elif p:
-                report.written.append(store.add_fact(acct, "industry", p, value=value))
-
-        for item in extracted.get("employee_count", []):
-            p = provenance(item, "employee_count")
-            count = _parse_count(item.get("value"))
-            if p and count is None:
-                report.dropped.append(f"employee_count: {item.get('value')!r}")
-            elif p and count is not None:
-                report.written.append(
-                    store.add_fact(acct, "employee_count", p, value=count)
-                )
-
-        for item in extracted.get("tech", []):
-            p = provenance(item, "tech")
-            value = str(item.get("value", "")).strip().lower()
-            if p and value:
-                report.written.append(store.add_fact(acct, "uses_tech", p, value=value))
+        checks = (
+            ("industry", "industry", check_industry),
+            ("employee_count", "employee_count", check_headcount),
+            ("tech", "uses_tech", check_tech),
+        )
+        for key, predicate, check in checks:
+            for item in extracted.get(key, []):
+                p = provenance(item, key)
+                if p is None:
+                    continue
+                value, problem = check(item.get("value"))
+                if problem:
+                    report.dropped.append(f"{key}: {problem}")
+                    continue
+                report.written.append(store.add_fact(acct, predicate, p, value=value))
 
         for item in extracted.get("signals", []):
             what = f"signal {item.get('kind')!r}"
             p = provenance(item, what)
             if p is None:
                 continue
-            problem = _signal_problem(item, today)
+            signal, problem = check_signal(item, today)
             if problem:
                 report.dropped.append(f"{what}: {problem}")
                 continue
-            signal = {
-                "kind": item["kind"],
-                "function": _function(item.get("function")),
-                "observed_on": item["observed_on"],
-                "summary": item.get("summary", ""),
-                "count": int(item.get("count") or 0),
-            }
             report.written.append(store.add_fact(acct, "signal", p, value=signal))
 
-        report.superseded = dedupe_repeats(store, acct) + arbitrate_account(store, acct)
+        report.superseded = settle_account(store, acct)
     return report
-
-
-def _parse_count(raw: Any) -> int | None:
-    """Accept a value with exactly one number: '1,200', 'about 1200', '1,200+'.
-
-    Parenthetical notes are ignored first ('about 1,200 (2025)'). Two numbers
-    left over ('1,000-5,000') is a range, not a headcount, so it's refused.
-    """
-    text = re.sub(r"\([^)]*\)", " ", str(raw))
-    numbers = re.findall(r"\d[\d,]*", text)
-    if len(numbers) != 1:
-        return None
-    count = int(numbers[0].replace(",", ""))
-    return count if count > 0 else None
-
-
-def _published_on(raw: Any, today: date) -> str | None:
-    """A source date we can trust, or None. A bad date costs the date, not the fact."""
-    if not raw:
-        return None
-    try:
-        published = date.fromisoformat(str(raw))
-    except ValueError:
-        return None
-    return None if published > today else published.isoformat()
-
-
-def _function(raw: Any) -> str | None:
-    """'none' or empty means company-wide; anything else must be in FUNCTIONS."""
-    return None if raw in (None, "", "none") else str(raw)
-
-
-def _signal_problem(item: dict[str, Any], today: date) -> str | None:
-    if item.get("kind") not in SIGNAL_KINDS:
-        return "unknown kind"
-    fn = _function(item.get("function"))
-    if fn is not None and fn not in FUNCTIONS:
-        return f"function {fn!r} is not in the shared vocabulary"
-    try:
-        observed = date.fromisoformat(str(item.get("observed_on")))
-    except ValueError:
-        return f"bad date {item.get('observed_on')!r}"
-    if observed > today:
-        return f"dated in the future ({observed})"
-    return None

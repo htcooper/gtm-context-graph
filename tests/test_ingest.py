@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from gtm_graph.ingest import _parse_count, ingest_company
+from gtm_graph.ingest import ingest_company
 from gtm_graph.research import (
     Findings,
     ResearchError,
@@ -14,6 +14,7 @@ from gtm_graph.research import (
     sanitize_company,
 )
 from gtm_graph.store import Store
+from gtm_graph.validate import check_headcount
 
 TODAY = date(2026, 12, 6)
 SOURCES = (
@@ -190,7 +191,7 @@ def test_each_run_is_saved_for_diagnosis(store: Store, tmp_path: Path) -> None:
     ],
 )
 def test_parse_count(raw: str, expected: int | None) -> None:
-    assert _parse_count(raw) == expected
+    assert check_headcount(raw)[0] == expected
 
 
 def test_sanitize_company() -> None:

@@ -11,9 +11,10 @@ Adapted from the Anthropic adapter in htcooper/company-intel-agent (providers.py
 """
 
 import json
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Protocol
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from gtm_graph.ontology import FUNCTIONS, INDUSTRIES
 
@@ -180,30 +181,41 @@ class ResearchError(RuntimeError):
 
 
 def sanitize_company(name: str) -> str:
-    """Same input rules as company-intel-agent: short, printable, no control chars."""
+    """Short and printable. Rejects control characters and invisible format
+    characters (zero-width space, bidi overrides): 'Acme' and 'Acme\\u200b' look
+    identical but would become two accounts."""
     cleaned = " ".join(name.split())
     if not cleaned or len(cleaned) > MAX_COMPANY_LEN:
         raise ValueError(f"company name must be 1-{MAX_COMPANY_LEN} characters")
-    if any(ord(ch) < 32 for ch in name if ch not in "\t\n\r") or "\x00" in name:
-        raise ValueError("company name contains control characters")
+    if any(unicodedata.category(ch) in ("Cc", "Cf") for ch in cleaned):
+        raise ValueError("company name contains control or invisible characters")
     return cleaned
 
 
 def clean_url(url: str) -> str:
-    """Drop utm_* tracking parameters so the same page dedupes to one source."""
+    """Drop utm_* tracking parameters so the same page dedupes to one source.
+
+    The rest of the query is left byte-for-byte as it was: re-encoding it turned
+    %20 into +, which made one page look like two URLs.
+    """
     parts = urlsplit(url)
-    if "utm_" not in parts.query:
+    pairs = parts.query.split("&") if parts.query else []
+    kept = [p for p in pairs if not p.split("=", 1)[0].lower().startswith("utm_")]
+    if len(kept) == len(pairs):
         return url
-    query = [
-        (k, v)
-        for k, v in parse_qsl(parts.query, keep_blank_values=True)
-        if not k.lower().startswith("utm_")
-    ]
-    return urlunsplit(parts._replace(query=urlencode(query)))
+    return urlunsplit(parts._replace(query="&".join(kept)))
+
+
+def _one_line(text: str) -> str:
+    """Collapse whitespace so a page title can't add fake lines to the list."""
+    return " ".join(text.split())
 
 
 def numbered_sources(sources: tuple[Source, ...]) -> str:
-    return "\n".join(f"[{i}] {s.title} - {s.url}" for i, s in enumerate(sources))
+    return "\n".join(
+        f"[{i}] {_one_line(s.title)} - {_one_line(s.url)}"
+        for i, s in enumerate(sources)
+    )
 
 
 class AnthropicResearcher:
@@ -287,6 +299,9 @@ class AnthropicResearcher:
             raise ResearchError("the model declined the request")
         if response.stop_reason == "max_tokens":
             raise ResearchError("response hit max_tokens; output is incomplete")
+        if response.stop_reason == "pause_turn":
+            # Server tools can pause a long turn; what came back is partial.
+            raise ResearchError("research paused mid-turn; findings are partial")
 
 
 def _search_errors(content: list[Any]) -> tuple[str, ...]:

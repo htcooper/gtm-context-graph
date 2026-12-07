@@ -111,6 +111,23 @@ def rearbitrate(store: Store, account_id: str) -> tuple[int, list[str]]:
     )
 
 
+def settle_account(store: Store, account_id: str) -> list[str]:
+    """Settle an account after any write, from its full history every time.
+
+    Settling only the new facts against the survivors made the result depend on
+    arrival order: an event window anchored on whichever report happened to win
+    earlier. Re-resolving everything makes a run-by-run graph identical to one
+    built in a single batch. Returns ids that end up superseded by this pass.
+    """
+    before = {
+        f.id
+        for f in store.facts_for(account_id, include_superseded=True)
+        if f.status == "superseded"
+    }
+    _, now_out = rearbitrate(store, account_id)
+    return sorted(set(now_out) - before)
+
+
 EVENT_WINDOW_DAYS = 14
 
 
@@ -125,7 +142,9 @@ def _event_clusters(signals: list[Fact]) -> list[list[Fact]]:
         by_type.setdefault((f.value["kind"], f.value.get("function")), []).append(f)
     clusters: list[list[Fact]] = []
     for group in by_type.values():
-        group.sort(key=lambda f: f.value["observed_on"])
+        # Sort by the parsed date and then id, never by raw text: '20260105'
+        # sorts after '2026-10-01' as a string. Ids make ties deterministic.
+        group.sort(key=lambda f: (date.fromisoformat(f.value["observed_on"]), f.id))
         current: list[Fact] = []
         for f in group:
             day = date.fromisoformat(f.value["observed_on"])
@@ -145,7 +164,8 @@ def dedupe_repeats(store: Store, account_id: str) -> list[str]:
 
     Job posts are the exception to the date window: two Data Engineer posts in
     the same week are two openings, and a hiring surge is exactly their sum. A
-    job post repeats only if it cites the same posting URL.
+    job post repeats only if it cites the same posting URL, whatever function a
+    given run labeled it with (the winning copy's label is kept).
     """
     signals = store.facts_for(account_id, "signal")
     hiring = [f for f in signals if f.value["kind"] == "hiring"]
@@ -155,7 +175,7 @@ def dedupe_repeats(store: Store, account_id: str) -> list[str]:
     for f in store.facts_for(account_id, "uses_tech"):
         keyed.setdefault(f"tech|{f.value}", []).append(f)
     for f in hiring:
-        key = f"hiring|{f.value.get('function')}|{f.provenance.source_url}"
+        key = f"hiring|{f.provenance.source_url}"
         keyed.setdefault(key, []).append(f)
     groups = list(keyed.values()) + _event_clusters(events)
 

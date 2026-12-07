@@ -38,6 +38,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     db = args.db or default_db_path()
+    # Saved runs live next to whichever database is in use; otherwise --db X
+    # would save runs beside the default graph and replay the wrong ones.
+    runs_dir = db.parent / "runs"
     store = Store(db)
     print(f"graph: {db}")
     try:
@@ -55,11 +58,14 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "replay":
             from gtm_graph.ingest import latest_runs, replay_run
             from gtm_graph.research import AnthropicResearcher
-            from gtm_graph.store import default_runs_dir
 
             researcher = AnthropicResearcher()
-            for slug, run in latest_runs(default_runs_dir()).items():
-                r = replay_run(store, run, researcher)
+            for slug, run in latest_runs(runs_dir).items():
+                try:
+                    r = replay_run(store, run, researcher, runs_dir=runs_dir)
+                except Exception as exc:  # report and keep going: one bad file
+                    print(f"FAILED {run.name}: {type(exc).__name__}: {exc}")
+                    continue
                 print(
                     f"{slug} (from {run.name}): {len(r.written)} written, "
                     f"{len(r.dropped)} dropped, {len(r.superseded)} superseded"
@@ -69,14 +75,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"approx cost: ${researcher.cost_usd:.3f}")
         elif args.cmd == "ingest":
             from gtm_graph.ingest import ingest_company
-            from gtm_graph.research import AnthropicResearcher, ResearchError
+            from gtm_graph.research import AnthropicResearcher
 
             researcher = AnthropicResearcher()
             for company in args.companies:
                 try:
-                    r = ingest_company(store, company, researcher)
-                except ResearchError as exc:
-                    print(f"FAILED {exc}")
+                    r = ingest_company(store, company, researcher, runs_dir=runs_dir)
+                except Exception as exc:  # report and keep going: one bad company
+                    print(f"FAILED {company!r}: {type(exc).__name__}: {exc}")
                     continue
                 print(
                     f"{r.account_id}: {r.sources} sources, {len(r.written)} facts "

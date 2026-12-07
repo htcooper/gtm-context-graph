@@ -203,13 +203,28 @@ class Store:
             return None
         return Node(row["id"], row["type"], row["name"], json.loads(row["props"]))
 
-    def nodes_of_type(self, node_type: str) -> list[Node]:
+    def nodes_of_type(
+        self, node_type: str, *, include_retired: bool = False
+    ) -> list[Node]:
+        """Retired nodes (a play removed from strategy.toml) are hidden by default
+        but kept, because recorded outcomes still point at them."""
         rows = self.conn.execute(
             "SELECT * FROM nodes WHERE type = ? ORDER BY id", (node_type,)
         ).fetchall()
-        return [
+        nodes = [
             Node(r["id"], r["type"], r["name"], json.loads(r["props"])) for r in rows
         ]
+        return [n for n in nodes if include_retired or not n.props.get("retired")]
+
+    def retire_node(self, nid: str) -> None:
+        node = self.get_node(nid)
+        if node is None:
+            raise GraphError(f"no such node: {nid!r}")
+        props = {**node.props, "retired": True}
+        self.conn.execute(
+            "UPDATE nodes SET props = ? WHERE id = ?",
+            (json.dumps(props, sort_keys=True), nid),
+        )
 
     # Facts
 
