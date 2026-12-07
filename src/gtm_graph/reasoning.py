@@ -311,7 +311,8 @@ def match_icps(store: Store, account_id: str) -> AccountFit:
                     )
                 )
                 extra = (
-                    f" Running it as {icp.id} adds: {'; '.join(icp.constraints)}."
+                    f" Treating the account as {icp.id} adds: "
+                    f"{'; '.join(icp.constraints)}."
                     if icp.constraints
                     else ""
                 )
