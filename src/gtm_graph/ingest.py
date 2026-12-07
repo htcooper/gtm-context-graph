@@ -11,8 +11,14 @@ from pathlib import Path
 from typing import Any
 
 from gtm_graph.arbitration import arbitrate_account, dedupe_repeats
-from gtm_graph.ontology import FUNCTIONS, SIGNAL_KINDS
-from gtm_graph.research import Findings, Researcher, ResearchError, sanitize_company
+from gtm_graph.ontology import FUNCTIONS, INDUSTRIES, SIGNAL_KINDS
+from gtm_graph.research import (
+    Findings,
+    Researcher,
+    ResearchError,
+    Source,
+    sanitize_company,
+)
 from gtm_graph.store import Provenance, Store, default_runs_dir, node_id
 
 EXTRACTED_KEYS = ("industry", "employee_count", "tech", "signals")
@@ -58,14 +64,22 @@ def ingest_company(
     return report
 
 
-def save_run(runs_dir: Path, findings: Findings, extracted: dict[str, Any]) -> Path:
+def save_run(
+    runs_dir: Path,
+    findings: Findings,
+    extracted: dict[str, Any],
+    *,
+    researched_at: str | None = None,
+    replayed_from: str | None = None,
+) -> Path:
     runs_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    now = datetime.now(UTC)
     slug = node_id("account", findings.company).split(":", 1)[1]
-    path = runs_dir / f"{slug}-{stamp}.json"
+    path = runs_dir / f"{slug}-{now.strftime('%Y%m%dT%H%M%S')}.json"
     record = {
         "company": findings.company,
-        "run_at": stamp,
+        "researched_at": researched_at or now.isoformat(timespec="seconds"),
+        "replayed_from": replayed_from,
         "notes": findings.text,
         "sources": [asdict(s) for s in findings.sources],
         "search_errors": list(findings.search_errors),
@@ -75,6 +89,59 @@ def save_run(runs_dir: Path, findings: Findings, extracted: dict[str, Any]) -> P
     return path
 
 
+def latest_runs(runs_dir: Path) -> dict[str, Path]:
+    """The newest saved run per company slug (file names sort by timestamp)."""
+    latest: dict[str, Path] = {}
+    for path in sorted(runs_dir.glob("*.json")):
+        latest[path.stem.rsplit("-", 1)[0]] = path
+    return latest
+
+
+def replay_run(
+    store: Store,
+    path: Path,
+    researcher: Researcher,
+    *,
+    runs_dir: Path | None = None,
+    today: date | None = None,
+) -> IngestReport:
+    """Re-extract a saved run's notes with the current rules; no new web research.
+
+    Used when extraction rules change (a new vocabulary, a new exclusion). Facts
+    keep the original research time as retrieved_at.
+    """
+    record = json.loads(path.read_text(encoding="utf-8"))
+    findings = Findings(
+        company=record["company"],
+        text=record["notes"],
+        sources=tuple(Source(**s) for s in record["sources"]),
+        search_errors=tuple(record.get("search_errors", [])),
+    )
+    researched_at = record.get("researched_at") or _stamp_to_iso(record["run_at"])
+    extracted = researcher.extract(findings)
+    save_run(
+        runs_dir or default_runs_dir(),
+        findings,
+        extracted,
+        researched_at=researched_at,
+        replayed_from=path.name,
+    )
+    return write_extracted(
+        store,
+        findings,
+        extracted,
+        researcher.extractor_name,
+        today=today,
+        retrieved_at=researched_at,
+    )
+
+
+def _stamp_to_iso(stamp: str) -> str:
+    """Older run files stored '20261206T234921' (UTC)."""
+    parsed = datetime.strptime(stamp, "%Y%m%dT%H%M%S").replace(tzinfo=UTC)
+    return parsed.isoformat(timespec="seconds")
+
+
 def write_extracted(
     store: Store,
     findings: Findings,
@@ -82,9 +149,12 @@ def write_extracted(
     extractor: str,
     *,
     today: date | None = None,
+    retrieved_at: str | None = None,
 ) -> IngestReport:
+    """retrieved_at defaults to now; a replay passes the original research time,
+    because that's when the pages were read, not when they were re-extracted."""
     today = today or date.today()
-    retrieved_at = datetime.now(UTC).isoformat(timespec="seconds")
+    retrieved_at = retrieved_at or datetime.now(UTC).isoformat(timespec="seconds")
 
     with store.transaction():
         acct = store.upsert_node("account", findings.company, findings.company)
@@ -122,7 +192,9 @@ def write_extracted(
         for item in extracted.get("industry", []):
             p = provenance(item, "industry")
             value = str(item.get("value", "")).strip().lower()
-            if p and value:
+            if p and value not in INDUSTRIES:
+                report.dropped.append(f"industry {value!r}: not in the vocabulary")
+            elif p:
                 report.written.append(store.add_fact(acct, "industry", p, value=value))
 
         for item in extracted.get("employee_count", []):

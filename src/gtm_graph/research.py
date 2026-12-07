@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from gtm_graph.ontology import FUNCTIONS
+from gtm_graph.ontology import FUNCTIONS, INDUSTRIES
 
 RESEARCH_MODEL = "claude-sonnet-5-5"
 EXTRACT_MODEL = "claude-haiku-5-5"
@@ -52,7 +52,13 @@ Dates are YYYY-MM-DD; use the first of the month if only the month is known.
 published_on is the cited page's own publication date, only if the notes give
 it; otherwise an empty string. Never guess it from the event date.
 Signals are completed or officially announced events only. Leave out talks,
-rumors, plans and "reportedly considering" items.
+rumors, plans and "reportedly considering" items. Funding means new capital
+raised by the company; employee tender offers and secondary sales are not
+funding, so leave them out.
+industry is one word from the allowed list. Map specifics to it: payments,
+spend management and financial infrastructure are "fintech"; online and
+wholesale marketplaces are "ecommerce"; productivity and SaaS tools are
+"software"; health insurers are "insurance". Use "other" if nothing fits.
 function says which team the event is about:
 - data: data leadership (CDO, head of data), data platforms, data quality
 - data_engineering: data or analytics engineering roles and teams
@@ -65,7 +71,7 @@ A hiring signal's count is the number of open roles in that function only.
 Lowercase industry and tool names (e.g. "fintech", "snowflake").
 {INJECTION_GUARD}"""
 
-_FIELD = {
+_FIELD: dict[str, Any] = {
     "type": "object",
     "properties": {
         "value": {"type": "string"},
@@ -77,10 +83,18 @@ _FIELD = {
     "additionalProperties": False,
 }
 
+_INDUSTRY_FIELD = {
+    **_FIELD,
+    "properties": {
+        **_FIELD["properties"],
+        "value": {"type": "string", "enum": list(INDUSTRIES)},
+    },
+}
+
 EXTRACT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "industry": {"type": "array", "items": _FIELD},
+        "industry": {"type": "array", "items": _INDUSTRY_FIELD},
         "employee_count": {"type": "array", "items": _FIELD},
         "tech": {"type": "array", "items": _FIELD},
         "signals": {

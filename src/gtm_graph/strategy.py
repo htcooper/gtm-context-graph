@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from gtm_graph.ontology import FUNCTIONS, SIGNAL_KINDS
+from gtm_graph.ontology import FUNCTIONS, INDUSTRIES, SIGNAL_KINDS
 from gtm_graph.store import Provenance, Store, node_id
 
 
@@ -133,6 +133,12 @@ def _validate(s: Strategy) -> None:
         if p.trigger.within_days <= 0 or p.trigger.min_count <= 0:
             raise StrategyError(f"play {p.id}: within_days and min_count must be > 0")
     for i in s.icps:
+        unknown_ind = set(i.industries) - set(INDUSTRIES)
+        if unknown_ind:
+            raise StrategyError(
+                f"icp {i.id}: unknown industries {sorted(unknown_ind)}; "
+                f"use {', '.join(INDUSTRIES)}"
+            )
         if i.employees_max is not None and i.employees_max < i.employees_min:
             raise StrategyError(f"icp {i.id}: employees_max is below employees_min")
 

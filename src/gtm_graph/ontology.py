@@ -41,6 +41,21 @@ FUNCTIONS: Final[tuple[str, ...]] = (
 )
 
 
+# Industries an account can be filed under. Same contract as FUNCTIONS: ICPs
+# match on these exact words, so research may only write these words.
+INDUSTRIES: Final[tuple[str, ...]] = (
+    "software",
+    "internet",
+    "fintech",
+    "banking",
+    "insurance",
+    "healthcare",
+    "ecommerce",
+    "media",
+    "other",
+)
+
+
 @dataclass(frozen=True)
 class Relation:
     """One allowed relation. `object_type` None means the object is a value."""

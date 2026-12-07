@@ -98,13 +98,23 @@ def _event_clusters(signals: list[Fact]) -> list[list[Fact]]:
 
 
 def dedupe_repeats(store: Store, account_id: str) -> list[str]:
-    """Keep one copy of each repeated tool or event, chosen by the same rule."""
-    groups: list[list[Fact]] = []
-    tools: dict[str, list[Fact]] = {}
+    """Keep one copy of each repeated tool or event, chosen by the same rule.
+
+    Job posts are the exception to the date window: two Data Engineer posts in
+    the same week are two openings, and a hiring surge is exactly their sum. A
+    job post repeats only if it cites the same posting URL.
+    """
+    signals = store.facts_for(account_id, "signal")
+    hiring = [f for f in signals if f.value["kind"] == "hiring"]
+    events = [f for f in signals if f.value["kind"] != "hiring"]
+
+    keyed: dict[str, list[Fact]] = {}
     for f in store.facts_for(account_id, "uses_tech"):
-        tools.setdefault(str(f.value), []).append(f)
-    groups.extend(tools.values())
-    groups.extend(_event_clusters(store.facts_for(account_id, "signal")))
+        keyed.setdefault(f"tech|{f.value}", []).append(f)
+    for f in hiring:
+        key = f"hiring|{f.value.get('function')}|{f.provenance.source_url}"
+        keyed.setdefault(key, []).append(f)
+    groups = list(keyed.values()) + _event_clusters(events)
 
     losers: list[str] = []
     for copies in groups:

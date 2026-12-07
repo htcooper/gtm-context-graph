@@ -4,6 +4,7 @@ strategy               load strategy.toml into the graph
 ingest COMPANY [...]   research companies and write their facts
 vendor CSV NAME        load a vendor enrichment file
 show COMPANY           print an account's facts, including superseded ones
+replay                 re-extract each company's latest saved run (no web search)
 """
 
 import argparse
@@ -31,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     ven.add_argument("name")
     show = sub.add_parser("show")
     show.add_argument("company")
+    sub.add_parser("replay")
     args = parser.parse_args(argv)
 
     db = args.db or default_db_path()
@@ -41,6 +43,21 @@ def main(argv: list[str] | None = None) -> int:
             path = REPO_ROOT / "strategy.toml"
             sync_strategy(store, load_strategy(path), "strategy.toml")
             print("strategy loaded")
+        elif args.cmd == "replay":
+            from gtm_graph.ingest import latest_runs, replay_run
+            from gtm_graph.research import AnthropicResearcher
+            from gtm_graph.store import default_runs_dir
+
+            researcher = AnthropicResearcher()
+            for slug, run in latest_runs(default_runs_dir()).items():
+                r = replay_run(store, run, researcher)
+                print(
+                    f"{slug} (from {run.name}): {len(r.written)} written, "
+                    f"{len(r.dropped)} dropped, {len(r.superseded)} superseded"
+                )
+                for d in r.dropped:
+                    print(f"  dropped {d}")
+            print(f"approx cost: ${researcher.cost_usd:.3f}")
         elif args.cmd == "ingest":
             from gtm_graph.ingest import ingest_company
             from gtm_graph.research import AnthropicResearcher, ResearchError
