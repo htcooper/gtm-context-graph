@@ -31,9 +31,10 @@ Fully correct answers; v2 excludes 16 refused calls.
 4. **Agents sometimes override the graph.** In one v1 trial the model saw the graph's review flag on Ramp and decided review wasn't needed, because the conflict doesn't change the chosen play. In one v3 trial it answered "No" to "should we run New data leader on Ramp?" but filled the play field with the play that *does* apply. Both are reasonable in prose and wrong in the structured field: what an agent writes and what it records can diverge.
 5. **Asking for written-out reasoning gets refused.** v2 told the model to "work through the rules" in its answer field; the API refused 16 of 120 calls as reasoning extraction. Adaptive thinking is the supported way to let the model reason first.
 
-## Found while labeling (fed back into the graph's backlog)
-- **Ramp's headcount tie came from extraction, not the sources.** The notes date Forbes's 5,000 to 2026-03-03 and LeadIQ's 3,100 to August 2026; extraction stored both without a publication date, so the graph saw two undated values and flagged a tie.
-- **The "older value means growth" rule has a gap.** A newer figure that is *smaller* than an older one across a boundary is a disagreement (or layoffs), not growth, and should still be flagged.
+## Found while labeling (fixed after these runs)
+- **Ramp's headcount tie came from extraction, not the sources.** The notes date Forbes's 5,000 to 2026-03-03 and LeadIQ's 3,100 to August 2026; extraction stored both without a date, so the graph saw two undated values and flagged a tie. Extraction now records the date a headcount is "as of" and gives figures the research calls outliers confidence 0.3.
+- **The "older value means growth" rule had a gap.** A newer figure that is *smaller* than an older one across a boundary is a disagreement (or layoffs), not growth. With dates extracted, Forbes (0.7, March) beat LeadIQ (0.5, August) on trust tier, which also needed handling. The graph now flags three cases, each only when the values would change an ICP fit: a tie, mixed evidence (the winner is one trust tier higher but older), and a newer, smaller headcount. Values the research called outliers never count. Ramp is now flagged because a newer source puts it under 5,000; no other account is flagged.
+- The runs above used the graph as it was before these fixes.
 
 ## Limits
 - One model, eight accounts, short notes. Long, contradictory notes across dozens of runs would stress the brief condition far more; this eval doesn't test that.

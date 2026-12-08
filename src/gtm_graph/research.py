@@ -61,7 +61,11 @@ spend management and financial infrastructure are "fintech"; online and
 wholesale marketplaces are "ecommerce"; productivity and SaaS tools are
 "software"; health insurers are "insurance". Use "other" if nothing fits.
 employee_count value is one whole number (2.9K is 2900). If a source gives
-only a range such as 1,001-5,000, leave that source out.
+only a range such as 1,001-5,000, leave that source out. For a headcount,
+published_on is the date the figure is as of, or else the date the page was
+updated, when the notes give either ("about 3.1K as of August 2026" is
+2026-08-01; "page updated 2026-03-03" is 2026-03-03). If the notes call a
+figure an outlier, stale, or unreliable, give it confidence 0.3.
 function says which team the event is about:
 - data: data leadership (CDO, head of data), data platforms, data quality
 - data_engineering: data or analytics engineering roles and teams

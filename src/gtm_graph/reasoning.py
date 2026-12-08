@@ -24,9 +24,13 @@ FitStatus = Literal["fits", "possible", "no_fit"]
 
 # rank_key's first three parts are evidence: trust tier, has a date, the date.
 # The rest are tiebreakers. A value that lost only on a tiebreaker was a coin
-# flip; one that lost on evidence (an older date, a weaker source) was not.
+# flip. One that lost on evidence usually wasn't, with one exception (see
+# _contests).
 EVIDENCE_PARTS = 3
 _FAR = 1e9  # sort key for "no matching signal at all"
+# Below this, the research itself called the value an outlier or stale
+# (extraction gives those 0.3), so it never challenges the graph's pick.
+CONTEST_FLOOR = 0.5
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,7 @@ class Contest:
     alternative_fact: str
     alternative_value: Any
     fit_if_alternative: FitStatus
+    reason: str  # "tiebreaker" | "mixed_evidence" | "newer_is_smaller"
 
 
 @dataclass(frozen=True)
@@ -247,13 +252,43 @@ def _status(criteria: tuple[Criterion, ...]) -> FitStatus:
     return "possible"
 
 
-def _tied_rivals(
+def _contests(predicate: str, winner: Fact, loser: Fact) -> str | None:
+    """Why a losing value still challenges the winner, or None if it doesn't.
+
+    - tiebreaker: equally trusted and equally dated, so the pick was a coin flip.
+    - mixed_evidence: the winner is one trust tier higher but older, and the
+      loser is newer (both dated). The evidence points both ways. A two-tier
+      gap (a filing against a newer job-board estimate) is not flagged.
+    - newer_is_smaller: an older headcount lost to a newer one, but the newer
+      one is smaller. An older, smaller figure means the company grew; an
+      older, larger one means the sources disagree or the company shrank, and
+      either way a person should look before relying on it.
+    """
+    if round(loser.provenance.confidence, 6) < CONTEST_FLOOR:
+        return None
+    w, lo = rank_key(winner), rank_key(loser)
+    if lo[:EVIDENCE_PARTS] == w[:EVIDENCE_PARTS]:
+        return "tiebreaker"
+    both_dated = w[1] == lo[1] == 1
+    if both_dated and w[0] - lo[0] == 1 and lo[2] > w[2]:
+        return "mixed_evidence"
+    if (
+        predicate == "employee_count"
+        and lo[:2] == w[:2]  # same trust tier, both dated: lost on the date
+        and isinstance(loser.value, int)
+        and isinstance(winner.value, int)
+        and loser.value > winner.value
+    ):
+        return "newer_is_smaller"
+    return None
+
+
+def _rivals(
     store: Store, account_id: str, predicate: str, winner: Fact | None
-) -> list[Fact]:
-    """Superseded values that lost to the winner only on a tiebreaker."""
+) -> list[tuple[Fact, str]]:
+    """Superseded values that still challenge the winner, with the reason."""
     if winner is None:
         return []
-    key = rank_key(winner)[:EVIDENCE_PARTS]
     seen = {winner.value}
     out = []
     for f in store.facts_for(account_id, predicate, include_superseded=True):
@@ -261,11 +296,22 @@ def _tied_rivals(
             "lost to "
         ):
             continue
-        if f.value in seen or rank_key(f)[:EVIDENCE_PARTS] != key:
+        reason = _contests(predicate, winner, f)
+        if f.value in seen or reason is None:
             continue
         seen.add(f.value)
-        out.append(f)
+        out.append((f, reason))
     return out
+
+
+_WHY = {
+    "tiebreaker": "The sources are equally trusted and equally dated, so the "
+    "graph's pick was a tiebreaker.",
+    "mixed_evidence": "The more trusted source is older and a less trusted "
+    "one is newer, so the evidence points both ways.",
+    "newer_is_smaller": "The newer source gives the smaller figure, so the "
+    "sources disagree or the company shrank; this is not growth.",
+}
 
 
 def match_icps(store: Store, account_id: str) -> AccountFit:
@@ -278,12 +324,12 @@ def match_icps(store: Store, account_id: str) -> AccountFit:
     """
     _require(store, account_id, "account")
     chosen: dict[str, Fact | None] = {}
-    rivals: dict[str, list[Fact]] = {}
+    rivals: dict[str, list[tuple[Fact, str]]] = {}
     for predicate in SINGLE_VALUED:
         active = store.facts_for(account_id, predicate)
         winner = max(active, key=rank_key) if active else None
         chosen[predicate] = winner
-        rivals[predicate] = _tied_rivals(store, account_id, predicate, winner)
+        rivals[predicate] = _rivals(store, account_id, predicate, winner)
     tech = store.facts_for(account_id, "uses_tech")
 
     fits: list[IcpFit] = []
@@ -296,7 +342,7 @@ def match_icps(store: Store, account_id: str) -> AccountFit:
             picked = chosen[predicate]
             if picked is None:  # nothing on file, so nothing to contest
                 continue
-            for alt in alternatives:
+            for alt, reason in alternatives:
                 alt_status = _status(_criteria(icp, {**chosen, predicate: alt}, tech))
                 if alt_status == status:
                     continue
@@ -308,6 +354,7 @@ def match_icps(store: Store, account_id: str) -> AccountFit:
                         alt.id,
                         alt.value,
                         alt_status,
+                        reason,
                     )
                 )
                 extra = (
@@ -319,9 +366,8 @@ def match_icps(store: Store, account_id: str) -> AccountFit:
                 review.append(
                     f"{icp.id} depends on {predicate}: {_fmt(picked.value)} "
                     f"(fact {picked.id}) gives '{status}', {_fmt(alt.value)} "
-                    f"(fact {alt.id}) gives '{alt_status}'. The sources are equally "
-                    f"trusted and equally dated, so the graph's pick was a "
-                    f"tiebreaker. Confirm {predicate} before choosing a motion.{extra}"
+                    f"(fact {alt.id}) gives '{alt_status}'. {_WHY[reason]} "
+                    f"Confirm {predicate} before choosing a motion.{extra}"
                 )
         fits.append(
             IcpFit(icp.id, icp.name, status, criteria, icp.constraints, tuple(contests))
@@ -434,7 +480,7 @@ def check_trigger(trigger: Trigger, signals: list[Fact], today: date) -> Trigger
 
 
 def _eligible(fit: IcpFit) -> bool:
-    """Fits, might fit, or would fit if the tiebreaker had gone the other way.
+    """Fits, might fit, or would fit if a contested value were the right one.
     The last case matters: which side of a tie wins comes down to fact ids, so
     leaving a contested ICP out would make the answer depend on a coin flip."""
     return fit.status != "no_fit" or bool(fit.contests)
@@ -503,9 +549,7 @@ def next_best_action(
                     f"{f.icp_id}: fit unconfirmed ({', '.join(unknown)} unknown)"
                 )
             if f.contests:
-                confirm.append(
-                    f"{f.icp_id}: fit rests on a tiebreaker (see needs_review)"
-                )
+                confirm.append(f"{f.icp_id}: fit is contested (see needs_review)")
         options.sort(key=lambda o: (-o.weight, o.icp_id))
         recs.append(
             Recommendation(

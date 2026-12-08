@@ -157,6 +157,53 @@ def test_older_value_across_boundary_is_growth_not_ambiguity(graph: Store) -> No
     assert all(f.contests == () for f in fit.icps)
 
 
+def test_newer_smaller_value_across_boundary_is_flagged(graph: Store) -> None:
+    """Ramp's real shape: an older 5,000 and a newer 3,100 from equal sources."""
+    add(graph, "industry", "fintech")
+    old = add(graph, "employee_count", 5000, conf=0.5, published="2026-03-03")
+    new = add(graph, "employee_count", 3100, conf=0.5, published="2026-08-01")
+    fit = match_icps(graph, ACCT)
+    ent = next(f for f in fit.icps if f.icp_id == ENT)
+    assert ent.status == "no_fit"  # the newer figure wins
+    [contest] = ent.contests
+    assert (contest.chosen_fact, contest.alternative_fact) == (new, old)
+    assert contest.reason == "newer_is_smaller"
+    [line] = fit.needs_review
+    assert "not growth" in line
+
+
+def test_newer_smaller_from_stronger_source_is_not_flagged(graph: Store) -> None:
+    add(graph, "industry", "fintech")
+    add(graph, "employee_count", 5000, conf=0.5, published="2026-03-03")
+    add(graph, "employee_count", 3100, conf=0.9, published="2026-08-01")
+    assert match_icps(graph, ACCT).needs_review == ()
+
+
+def test_older_stronger_vs_newer_weaker_is_flagged(graph: Store) -> None:
+    """Ramp after dates were extracted: Forbes 0.7 (March) vs LeadIQ 0.5 (August)."""
+    add(graph, "industry", "fintech")
+    add(graph, "employee_count", 5000, conf=0.7, published="2026-03-03")
+    add(graph, "employee_count", 3100, conf=0.5, published="2026-08-01")
+    fit = match_icps(graph, ACCT)
+    [contest] = next(f for f in fit.icps if f.icp_id == ENT).contests
+    assert contest.reason == "mixed_evidence"
+    assert "points both ways" in fit.needs_review[0]
+
+
+def test_value_research_called_an_outlier_never_contests(graph: Store) -> None:
+    add(graph, "industry", "fintech")
+    add(graph, "employee_count", 5000, conf=0.7, published="2026-03-03")
+    add(graph, "employee_count", 8474, conf=0.3, published="2026-09-01")
+    assert match_icps(graph, ACCT).needs_review == ()
+
+
+def test_two_tier_gap_is_not_flagged(graph: Store) -> None:
+    add(graph, "industry", "fintech")
+    add(graph, "employee_count", 5200, conf=0.9, published="2026-02-17")
+    add(graph, "employee_count", 3100, conf=0.5, published="2026-08-01")
+    assert match_icps(graph, ACCT).needs_review == ()
+
+
 def test_weaker_source_across_boundary_is_not_ambiguity(graph: Store) -> None:
     add(graph, "industry", "fintech")
     add(graph, "employee_count", 5200, conf=0.9)
@@ -325,7 +372,7 @@ def test_contested_icp_stays_an_option_whichever_side_wins(
         add(s, "signal", signal("leadership_change", 10, "data"))
         [rec] = next_best_action(s, ACCT, today=TODAY).recommendations
         seen.add(tuple(sorted(o.icp_id for o in rec.options)))
-        assert any("tiebreaker" in c for c in rec.confirm_first)
+        assert any("contested" in c for c in rec.confirm_first)
         s.close()
     assert seen == {(MID, ENT)}
 
