@@ -34,6 +34,10 @@ How to use it:
   anything a person must confirm first. Cite fact ids in your answer.
 - Use explain_fact to show where a fact came from and why it beat (or lost to)
   other sources.
+- When you recommend a play, give its track record for the ICP it would run
+  as, from the options in next_best_action (for example "worked 1 of 1
+  times" or "no outcomes recorded yet"), so the user sees why it ranks where
+  it does.
 - If needs_review is non-empty, tell the user before recommending a motion:
   the graph's pick there was a tiebreaker, not evidence.
 - record_outcome writes to the graph. Only call it when the user reports what

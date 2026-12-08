@@ -90,6 +90,12 @@ def test_only_record_outcome_writes() -> None:
     assert writers == {"record_outcome"}
 
 
+def test_instructions_ask_agents_to_share_track_record() -> None:
+    """Outcome weights only reach a rep if the agent mentions them."""
+    assert server.instructions is not None
+    assert "track record" in server.instructions
+
+
 def test_unknown_account_lists_known_ones(graph: dict[str, str]) -> None:
     assert "Known accounts: Acme" in error_text(call("match_icp", {"company": "Nope"}))
 
