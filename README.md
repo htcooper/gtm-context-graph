@@ -25,6 +25,8 @@ Ask "What should we do next with Ramp?" and the graph returns:
 - the plays that came close, and why they missed
 - anything a person should confirm before acting
 
+Here is the graph's command-line output for Ramp:
+
 ```
 $ python -m gtm_graph next Ramp
 play:post_funding (weight 0.5): Executive intro on keeping data reliable while the company scales
