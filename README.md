@@ -6,7 +6,24 @@ The seller, Lumenfold, is fictional. The accounts are eight real companies (Airt
 
 Case study, with the product reasoning behind each decision: [htcooper.github.io/work/gtm-context-graph.html](https://htcooper.github.io/work/gtm-context-graph.html)
 
+## The scenario
+
+Lumenfold, a fictional company, sells a data-observability platform that alerts data teams when pipelines break or data goes stale. Its strategy lives in `strategy.toml`:
+
+- **Objectives:** more qualified pipeline and shorter sales cycles
+- **ICPs:** mid-market companies (200 to 5,000 employees) on a modern data stack, and regulated enterprises (5,000 or more employees in fintech, banking, insurance, or healthcare)
+- **Plays:** four, each triggered by a dated signal: a new data leader, a surge in data-engineering hiring, a recent funding round, or a public data incident
+
+Reps and their agents need, for any account, the play to run now, the facts behind it, and what to confirm first. Sales leaders need to change ICPs and plays without an engineer, and to learn which plays work for which ICP.
+
 ## What it answers
+
+Ask "What should we do next with Ramp?" and the graph returns:
+
+- the plays that triggered, with the facts behind them and each play's constraints
+- which ICPs the account fits, criterion by criterion
+- the plays that came close, and why they missed
+- anything a person should confirm before acting
 
 ```
 $ python -m gtm_graph next Ramp
@@ -19,6 +36,8 @@ near miss play:hiring_surge: no hiring signals on file
 near miss play:new_data_leader: leadership_change signals on file are executive, not data
 REVIEW icp:regulated_enterprise depends on employee_count: 5,000 (fact 9e9f16a1c397) gives 'fits', 3,100 (fact 4235d8553def) gives 'no_fit'. The more trusted source is older and a less trusted one is newer, so the evidence points both ways. Confirm employee_count before choosing a motion. Treating the account as icp:regulated_enterprise adds: Expect a security review before any pilot.
 ```
+
+Ramp's recent funding round triggers the post-funding play, which Ramp qualifies for as a mid-market account. Two sources disagree on Ramp's headcount (5,000 vs. 3,100). The higher figure would also make it a regulated enterprise, so the graph asks a person to confirm the headcount before choosing that motion.
 
 Every ID is a stored fact with its source URL, publication date, read date, extractor, and confidence. `python -m gtm_graph show Ramp` lists them, including superseded facts and the reason each one lost.
 
