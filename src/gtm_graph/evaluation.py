@@ -32,8 +32,9 @@ ANSWER_SCHEMA: dict[str, Any] = {
     # The model must reason before it commits to a play. With "answer" last and
     # no thinking (v1), the brief condition wrote "201 days, outside the 180-day
     # window, should not run" after already filling play=post_funding. Asking
-    # it to write its reasoning out in "answer" (v2) was refused by the API as
-    # reasoning extraction. v3 uses adaptive thinking (see evals/run.py).
+    # it to write its reasoning out in "answer" (v2) got stop_reason "refusal"
+    # on 16 of 120 calls, likely the safeguard against extracting a model's
+    # reasoning. v3 uses adaptive thinking (see evals/run.py).
     "properties": {
         "answer": {"type": "string"},
         "play": {"type": "string", "enum": [*PLAYS, "none"]},
