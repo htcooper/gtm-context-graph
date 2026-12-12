@@ -71,6 +71,25 @@ def test_duplicate_ids_are_rejected(tmp_path: Path) -> None:
         load_strategy(write(tmp_path, dup))
 
 
+def test_cli_reports_broken_strategy_without_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import gtm_graph.__main__ as cli
+
+    write(tmp_path, MINIMAL.replace('icps = ["i1"]', 'icps = ["i9"]'))
+    monkeypatch.setattr(cli, "REPO_ROOT", tmp_path)
+    db = tmp_path / "graph.db"
+
+    assert cli.main(["--db", str(db), "strategy"]) == 1
+    err = capsys.readouterr().err
+    assert err == "error: play p1: unknown icps ['i9']\n"
+    s = Store(db)
+    assert s.nodes_of_type("play") == []
+    s.close()
+
+
 def test_sync_writes_strategy_layer(store: Store, strategy_path: Path) -> None:
     sync_strategy(store, load_strategy(strategy_path), "strategy.toml")
     assert len(store.nodes_of_type("play")) == 4

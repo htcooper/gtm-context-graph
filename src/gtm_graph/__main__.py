@@ -19,7 +19,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from gtm_graph.store import GraphError, Store, default_db_path, node_id
-from gtm_graph.strategy import load_strategy, sync_strategy
+from gtm_graph.strategy import StrategyError, load_strategy, sync_strategy
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -176,8 +176,9 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if f.status_reason:
                     print(f"      superseded: {f.status_reason}")
-    except GraphError as exc:
-        # A refused write or an unknown id: say why, without a traceback.
+    except (GraphError, StrategyError) as exc:
+        # A refused write, an unknown id or a broken strategy.toml: say why,
+        # without a traceback. A strategy error is raised before any write.
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:
